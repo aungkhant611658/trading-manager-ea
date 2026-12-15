@@ -1,4 +1,4 @@
-#property version "1.01"
+#property version "1.03"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -9,6 +9,8 @@ input ulong DeviationPoints = 10;
 const string UI = "CTM.";
 const int PLAN_VERSION = 1;
 const int MAX_TARGETS = 4;
+const int TARGET_ROWS_TOP = 448;
+const int TARGET_ROW_HEIGHT = 48;
 const color PANEL = C'19,26,38';
 const color FIELD = C'35,46,64';
 const color DIVIDER = C'51,65,86';
@@ -196,44 +198,81 @@ void BuildPanel()
    const int right = 302;
    const int column = 240;
    const int area = right + column - left;
-   AddControl("panel", OBJ_RECTANGLE_LABEL, 16, 26, 552, 672, "", DIVIDER, PANEL);
+   const int panel_top = 26;
+   AddControl("panel", OBJ_RECTANGLE_LABEL, 16, panel_top, 552, 672, "", DIVIDER, PANEL);
    AddControl("title", OBJ_LABEL, left, 46, 0, 0, "Chart Trading Manager", PALE);
    AddControl("rule.risk", OBJ_RECTANGLE_LABEL, left, 86, area, 2, "", DIVIDER, DIVIDER);
-   AddControl("mode.label", OBJ_LABEL, left, 103, 0, 0, "Risk mode", MUTED);
-   AddControl("risk.label", OBJ_LABEL, right, 103, 0, 0, "Risk value", MUTED);
-   AddControl("mode", OBJ_BUTTON, left, 130, column, 40, "%", PALE);
-   AddControl("risk", OBJ_EDIT, right, 130, column, 40, "1.00", PALE);
-   AddControl("be", OBJ_BUTTON, left, 182, column, 40, "Breakeven Off", PALE);
-   AddControl("targets", OBJ_BUTTON, right, 182, column, 40, "1 target", MUTED);
+   AddControl("mode.label", OBJ_LABEL, left, 98, 0, 0, "Risk mode", MUTED);
+   AddControl("risk.label", OBJ_LABEL, right, 98, 0, 0, "Risk value", MUTED);
+   AddControl("mode", OBJ_BUTTON, left, 120, column, 32, "%", PALE);
+   AddControl("risk", OBJ_EDIT, right, 120, column, 32, "1.00", PALE);
+   AddControl("be", OBJ_BUTTON, left, 162, column, 32, "Breakeven Off", PALE);
+   AddControl("targets", OBJ_BUTTON, right, 162, column, 32, "1 target", MUTED);
 
-   AddControl("order.label", OBJ_LABEL, left, 242, 0, 0, "Order type", MUTED);
+   AddControl("order.label", OBJ_LABEL, left, 214, 0, 0, "Order type", MUTED);
    for(int i = 0; i < 6; ++i)
       AddControl("order." + (string)i, OBJ_BUTTON, IsBuy(i) ? left : right,
-                 270 + (i / 2) * 48, column, 38, order_names[i], PALE,
+                 238 + (i / 2) * 42, column, 34, order_names[i], PALE,
                  IsBuy(i) ? BUY_COLOR : SELL_COLOR);
 
-   AddControl("rule.targets", OBJ_RECTANGLE_LABEL, left, 422, area, 2, "", DIVIDER, DIVIDER);
-   AddControl("allocation.label", OBJ_LABEL, left, 441, 0, 0, "Take profit", PALE);
-   AddControl("total", OBJ_LABEL, right + column, 441, 0, 0, "100.00% allocated", TARGET_COLOR);
+   AddControl("rule.targets", OBJ_RECTANGLE_LABEL, left, 374, area, 2, "", DIVIDER, DIVIDER);
+   AddControl("allocation.label", OBJ_LABEL, left, 388, 0, 0, "Take profit", PALE);
+   AddControl("total", OBJ_LABEL, right + column, 388, 0, 0, "100.00% allocated", TARGET_COLOR);
    ObjectSetInteger(0, Name("total"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
 
-   const int share_width = 112;
-   const int share_gap = (area - share_width * MAX_TARGETS) / (MAX_TARGETS - 1);
+   const int target_x = left + 12;
+   const int share_x = left + 112;
+   const int ratio_x = left + 270;
+   const int amount_x = right + column - 16;
+   AddControl("target.heading", OBJ_LABEL, target_x, 425, 0, 0, "Target", MUTED);
+   AddControl("share.heading", OBJ_LABEL, share_x, 425, 0, 0, "Close %", MUTED);
+   AddControl("ratio.heading", OBJ_LABEL, ratio_x, 425, 0, 0, "RR", MUTED);
+   AddControl("profit.heading", OBJ_LABEL, amount_x, 425, 0, 0, "Est. profit", MUTED);
+   ObjectSetInteger(0, Name("profit.heading"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
+   ObjectSetString(0, Name("profit.heading"), OBJPROP_TOOLTIP,
+                   "Estimated profit on the volume closed at each TP, before commission and swap.");
    for(int i = 0; i < MAX_TARGETS; ++i)
    {
-      const int x = left + i * (share_width + share_gap);
+      const int y = TARGET_ROWS_TOP + i * TARGET_ROW_HEIGHT;
+      const int center_y = y + TARGET_ROW_HEIGHT / 2;
       const string target = TargetKey(i);
-      AddControl("label." + target, OBJ_LABEL, x + share_width / 2, 473, 0, 0, target, MUTED);
-      ObjectSetInteger(0, Name("label." + target), OBJPROP_ANCHOR, ANCHOR_UPPER);
-      AddControl("share." + target, OBJ_EDIT, x, 500, share_width, 38, i == 0 ? "100" : "0", PALE);
-      AddControl("ratio." + target, OBJ_LABEL, x + share_width / 2, 548, 0, 0, "", TARGET_COLOR);
-      ObjectSetInteger(0, Name("ratio." + target), OBJPROP_ANCHOR, ANCHOR_UPPER);
+      AddControl("label." + target, OBJ_LABEL, target_x, center_y, 0, 0, target, PALE);
+      ObjectSetInteger(0, Name("label." + target), OBJPROP_ANCHOR, ANCHOR_LEFT);
+      AddControl("share." + target, OBJ_EDIT, share_x, center_y - 16, 104, 32, i == 0 ? "100" : "0", PALE);
+      AddControl("ratio." + target, OBJ_LABEL, ratio_x, center_y, 0, 0, "—", MUTED);
+      ObjectSetInteger(0, Name("ratio." + target), OBJPROP_ANCHOR, ANCHOR_LEFT);
+      AddControl("profit." + target, OBJ_LABEL, amount_x, center_y, 0, 0, "—", TARGET_COLOR);
+      ObjectSetInteger(0, Name("profit." + target), OBJPROP_ANCHOR, ANCHOR_RIGHT);
    }
-   AddControl("cancel", OBJ_BUTTON, left, 579, column, 42, "Cancel setup", MUTED);
-   AddControl("place", OBJ_BUTTON, right, 579, column, 42, "Place order", PALE, ACTION_COLOR);
+   AddControl("risk.summary", OBJ_RECTANGLE_LABEL, left, 0, area, 78, "", DIVIDER, FIELD);
+   AddControl("loss.label", OBJ_LABEL, left + 16, 0, 0, 0, "Est. stop loss", PALE);
+   AddControl("loss.detail", OBJ_LABEL, left + 16, 0, 0, 0, "Before any TP fills", MUTED);
+   AddControl("loss", OBJ_LABEL, amount_x, 0, 0, 0, "—", STOP_COLOR);
+   ObjectSetInteger(0, Name("loss"), OBJPROP_ANCHOR, ANCHOR_RIGHT);
+   ObjectSetInteger(0, Name("loss"), OBJPROP_FONTSIZE, 11);
+   AddControl("cancel", OBJ_BUTTON, left, 0, column, 42, "Cancel setup", MUTED);
+   AddControl("place", OBJ_BUTTON, right, 0, column, 42, "Place order", PALE, ACTION_COLOR);
    for(int row = 0; row < 3; ++row)
-      AddControl("status." + (string)row, OBJ_LABEL, left, 632 + row * 20, 0, 0, "", PALE);
-   Status("Choose an order type.");
+      AddControl("status." + (string)row, OBJ_LABEL, left, 0, 0, 0, "", PALE);
+}
+
+void LayoutPanelFooter()
+{
+   const int loss_y = TARGET_ROWS_TOP + target_count * TARGET_ROW_HEIGHT + 16;
+   ObjectSetInteger(0, Name("risk.summary"), OBJPROP_YDISTANCE, loss_y);
+   ObjectSetInteger(0, Name("loss.label"), OBJPROP_YDISTANCE, loss_y + 13);
+   ObjectSetInteger(0, Name("loss.detail"), OBJPROP_YDISTANCE, loss_y + 42);
+   ObjectSetInteger(0, Name("loss"), OBJPROP_YDISTANCE, loss_y + 39);
+
+   const int buttons_y = loss_y + 96;
+   ObjectSetInteger(0, Name("cancel"), OBJPROP_YDISTANCE, buttons_y);
+   ObjectSetInteger(0, Name("place"), OBJPROP_YDISTANCE, buttons_y);
+   const int status_y = buttons_y + 56;
+   for(int row = 0; row < 3; ++row)
+      ObjectSetInteger(0, Name("status." + (string)row), OBJPROP_YDISTANCE, status_y + row * 24);
+
+   const int panel_top = (int)ObjectGetInteger(0, Name("panel"), OBJPROP_YDISTANCE);
+   ObjectSetInteger(0, Name("panel"), OBJPROP_YSIZE, status_y + 82 - panel_top);
 }
 
 void UpdateAllocationControls()
@@ -252,11 +291,12 @@ void UpdateAllocationControls()
       const bool enabled = breakeven && active && target_count > 1;
       SetVisible("label." + target, active);
       SetVisible(key, active);
-      if(!active || !preview)
-         SetVisible("ratio." + target, false);
+      SetVisible("ratio." + target, active);
+      SetVisible("profit." + target, active);
       ObjectSetInteger(0, Name(key), OBJPROP_READONLY, !enabled);
       ObjectSetInteger(0, Name(key), OBJPROP_COLOR, enabled ? PALE : MUTED);
    }
+   LayoutPanelFooter();
 }
 
 void UpdateOrderButtons()
@@ -367,10 +407,14 @@ void RemovePreview()
    ObjectDelete(0, Name("line.entry"));
    ObjectDelete(0, Name("line.stop"));
    ObjectsDeleteAll(0, Name("tag."));
+   SetText("loss", "—");
+   ObjectSetString(0, Name("loss"), OBJPROP_TOOLTIP, "\n");
    for(int i = 0; i < MAX_TARGETS; ++i)
    {
       ObjectDelete(0, Name(TargetLine(i)));
-      SetLabel("ratio." + TargetKey(i), "");
+      SetText("ratio." + TargetKey(i), "—");
+      SetText("profit." + TargetKey(i), "—");
+      ObjectSetString(0, Name("profit." + TargetKey(i)), OBJPROP_TOOLTIP, "\n");
    }
 }
 
@@ -517,6 +561,16 @@ bool ValidateSetup(const MqlTick &tick, double &entry, double &stop, double &tar
    return true;
 }
 
+string FormatEstimate(const ENUM_ORDER_TYPE direction, const double volume,
+                      const double entry, const double exit_price)
+{
+   double amount = 0.0;
+   if(!OrderCalcProfit(direction, _Symbol, volume, entry, exit_price, amount) ||
+      !MathIsValidNumber(amount))
+      return "—";
+   return (amount > 0.0 ? "+" : "") + DoubleToString(amount, 2);
+}
+
 void RefreshPreview()
 {
    double values[4], total;
@@ -530,36 +584,57 @@ void RefreshPreview()
    }
 
    MqlTick tick;
-   if(!SymbolInfoTick(_Symbol, tick) || tick.bid <= 0.0 || tick.ask <= 0.0)
-      return;
-   if(IsMarket(selected))
+   const bool has_quote = SymbolInfoTick(_Symbol, tick) && tick.bid > 0.0 && tick.ask > 0.0;
+   if(has_quote && IsMarket(selected))
       ObjectSetDouble(0, Name("line.entry"), OBJPROP_PRICE,
                       SnapPrice(IsBuy(selected) ? tick.ask : tick.bid));
    const double entry = LinePrice("line.entry");
    const double stop = LinePrice("line.stop");
    const double sign = IsBuy(selected) ? 1.0 : -1.0;
    const double risk = (entry - stop) * sign;
-   UpdateLineTag("line.entry", "Entry", ENTRY_COLOR, tick.time);
-   UpdateLineTag("line.stop", "SL", STOP_COLOR, tick.time);
-   for(int i = 0; i < MAX_TARGETS; ++i)
+   double checked_entry, checked_stop, targets[4], allocation[4], volume;
+   string error = "Waiting for a current market quote.";
+   const bool ready = has_quote &&
+                      ValidateSetup(tick, checked_entry, checked_stop, targets, allocation, volume, error);
+   const ENUM_ORDER_TYPE direction = IsBuy(selected) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   const string loss = ready ? FormatEstimate(direction, volume, checked_entry, checked_stop) : "—";
+   const string stop_caption = "SL  " + loss + (loss == "—" ? "" : " " + currency);
+   SetText("loss", loss == "—" ? loss : loss + " " + currency);
+   ObjectSetString(0, Name("loss"), OBJPROP_TOOLTIP, stop_caption);
+   ObjectSetString(0, Name("line.stop"), OBJPROP_TOOLTIP, stop_caption);
+   if(has_quote)
    {
-      string text = "";
-      if(i < target_count)
+      UpdateLineTag("line.entry", "Entry", ENTRY_COLOR, tick.time);
+      UpdateLineTag("line.stop", stop_caption, STOP_COLOR, tick.time);
+   }
+   else
+      ObjectsDeleteAll(0, Name("tag."));
+
+   double remaining = ready ? volume : 0.0;
+   for(int i = 0; i < target_count; ++i)
+   {
+      const string target = TargetKey(i);
+      const double reward = (LinePrice(TargetLine(i)) - entry) * sign;
+      const string ratio = risk > 0.0 && reward > 0.0 ? "1:" + DoubleToString(reward / risk, 2) : "—";
+      string profit = "—";
+      if(ready)
       {
-         const double reward = (LinePrice(TargetLine(i)) - entry) * sign;
-         text = "—";
-         if(risk > 0.0 && reward > 0.0)
-            text = "1:" + DoubleToString(reward / risk, 2);
-         const string caption = TargetKey(i) + "  " + text;
-         ObjectSetString(0, Name(TargetLine(i)), OBJPROP_TOOLTIP, caption);
-         UpdateLineTag(TargetLine(i), caption, TARGET_COLOR, tick.time);
+         const double after_close = i == target_count - 1 ? 0.0 : TargetRemaining(volume, allocation, i);
+         const double close_volume = NormalizeDouble(remaining - after_close, 8);
+         profit = FormatEstimate(direction, close_volume, checked_entry, targets[i]);
+         remaining = after_close;
       }
-      SetLabel("ratio." + TargetKey(i), text);
+      const string amount = profit == "—" ? profit : profit + " " + currency;
+      const string caption = target + "  " + ratio + (profit == "—" ? "" : "  |  " + amount);
+      ObjectSetString(0, Name(TargetLine(i)), OBJPROP_TOOLTIP, caption);
+      ObjectSetString(0, Name("profit." + target), OBJPROP_TOOLTIP, "Est. profit at " + target + "  " + amount);
+      if(has_quote)
+         UpdateLineTag(TargetLine(i), caption, TARGET_COLOR, tick.time);
+      SetText("ratio." + target, ratio);
+      SetText("profit." + target, amount);
    }
 
-   double checked_entry, checked_stop, targets[4], allocation[4], volume;
-   string error;
-   if(ValidateSetup(tick, checked_entry, checked_stop, targets, allocation, volume, error))
+   if(ready)
       Status(order_names[selected] + "  |  " + DoubleToString(volume, 8) + " lots");
    else
       Status(error, STOP_COLOR);
@@ -943,6 +1018,8 @@ int OnInit()
    RefreshPreview();
    if(plan.count > 0)
       Status("Saved management plan loaded.");
+   else
+      Status("Choose an order type.");
    if(!EventSetTimer(1))
       return INIT_FAILED;
    return INIT_SUCCEEDED;
@@ -967,6 +1044,8 @@ void OnTick()
 void OnTimer()
 {
    Manage();
+   if(preview && !IsMarket(selected))
+      RefreshPreview();
 }
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
