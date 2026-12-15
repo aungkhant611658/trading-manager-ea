@@ -1,4 +1,4 @@
-#property version "1.03"
+#property version "1.05"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -9,8 +9,11 @@ input ulong DeviationPoints = 10;
 const string UI = "CTM.";
 const int PLAN_VERSION = 1;
 const int MAX_TARGETS = 4;
+const int PANEL_HEADER_HEIGHT = 64;
 const int TARGET_ROWS_TOP = 448;
 const int TARGET_ROW_HEIGHT = 48;
+const string LOSS_IDLE = "Select order type";
+const string LOSS_UNAVAILABLE = "Unavailable";
 const color PANEL = C'19,26,38';
 const color FIELD = C'35,46,64';
 const color DIVIDER = C'51,65,86';
@@ -36,8 +39,16 @@ struct TradePlan
    double allocation[4];
 };
 
+struct PanelControl
+{
+   string key;
+   bool visible;
+};
+
 CTrade trade;
 TradePlan plan;
+PanelControl panel_controls[];
+bool panel_collapsed = false;
 int state_file = INVALID_HANDLE;
 bool cash_mode = false;
 bool breakeven = false;
@@ -103,12 +114,26 @@ string ReadText(const string key)
    return ObjectGetString(0, Name(key), OBJPROP_TEXT);
 }
 
-void SetVisible(const string key, const bool visible)
+void SetObjectVisibility(const string key, const bool visible)
 {
    const string object = Name(key);
    const long visibility = visible ? OBJ_ALL_PERIODS : OBJ_NO_PERIODS;
    if(ObjectGetInteger(0, object, OBJPROP_TIMEFRAMES) != visibility)
       ObjectSetInteger(0, object, OBJPROP_TIMEFRAMES, visibility);
+}
+
+void SetVisible(const string key, const bool visible)
+{
+   for(int i = 0; i < ArraySize(panel_controls); ++i)
+   {
+      if(panel_controls[i].key == key)
+      {
+         panel_controls[i].visible = visible;
+         SetObjectVisibility(key, visible && !panel_collapsed);
+         return;
+      }
+   }
+   SetObjectVisibility(key, visible);
 }
 
 void SetLabel(const string key, const string caption)
@@ -190,6 +215,14 @@ void AddControl(const string key, const ENUM_OBJECT type,
    }
    if(type == OBJ_EDIT)
       ObjectSetInteger(0, object, OBJPROP_ALIGN, ALIGN_CENTER);
+
+   if(key != "panel" && key != "title" && key != "panel.toggle" && StringFind(key, "tag.") != 0)
+   {
+      const int index = ArraySize(panel_controls);
+      ArrayResize(panel_controls, index + 1, 48);
+      panel_controls[index].key = key;
+      panel_controls[index].visible = type != OBJ_LABEL || caption != "";
+   }
 }
 
 void BuildPanel()
@@ -199,8 +232,15 @@ void BuildPanel()
    const int column = 240;
    const int area = right + column - left;
    const int panel_top = 26;
+   panel_collapsed = false;
+   ArrayFree(panel_controls);
    AddControl("panel", OBJ_RECTANGLE_LABEL, 16, panel_top, 552, 672, "", DIVIDER, PANEL);
    AddControl("title", OBJ_LABEL, left, 46, 0, 0, "Chart Trading Manager", PALE);
+   AddControl("panel.toggle", OBJ_BUTTON, right + column - 42, panel_top + 12,
+              42, 40, "−", PALE);
+   ObjectSetInteger(0, Name("panel.toggle"), OBJPROP_FONTSIZE, 13);
+   ObjectSetInteger(0, Name("panel.toggle"), OBJPROP_BORDER_COLOR, DIVIDER);
+   ObjectSetString(0, Name("panel.toggle"), OBJPROP_TOOLTIP, "Collapse Trading Manager");
    AddControl("rule.risk", OBJ_RECTANGLE_LABEL, left, 86, area, 2, "", DIVIDER, DIVIDER);
    AddControl("mode.label", OBJ_LABEL, left, 98, 0, 0, "Risk mode", MUTED);
    AddControl("risk.label", OBJ_LABEL, right, 98, 0, 0, "Risk value", MUTED);
@@ -247,7 +287,7 @@ void BuildPanel()
    AddControl("risk.summary", OBJ_RECTANGLE_LABEL, left, 0, area, 78, "", DIVIDER, FIELD);
    AddControl("loss.label", OBJ_LABEL, left + 16, 0, 0, 0, "Est. stop loss", PALE);
    AddControl("loss.detail", OBJ_LABEL, left + 16, 0, 0, 0, "Before any TP fills", MUTED);
-   AddControl("loss", OBJ_LABEL, amount_x, 0, 0, 0, "—", STOP_COLOR);
+   AddControl("loss", OBJ_LABEL, amount_x, 0, 0, 0, LOSS_IDLE, MUTED);
    ObjectSetInteger(0, Name("loss"), OBJPROP_ANCHOR, ANCHOR_RIGHT);
    ObjectSetInteger(0, Name("loss"), OBJPROP_FONTSIZE, 11);
    AddControl("cancel", OBJ_BUTTON, left, 0, column, 42, "Cancel setup", MUTED);
@@ -273,6 +313,22 @@ void LayoutPanelFooter()
 
    const int panel_top = (int)ObjectGetInteger(0, Name("panel"), OBJPROP_YDISTANCE);
    ObjectSetInteger(0, Name("panel"), OBJPROP_YSIZE, status_y + 82 - panel_top);
+}
+
+void TogglePanel()
+{
+   panel_collapsed = !panel_collapsed;
+   for(int i = 0; i < ArraySize(panel_controls); ++i)
+      SetObjectVisibility(panel_controls[i].key, panel_controls[i].visible && !panel_collapsed);
+
+   if(panel_collapsed)
+      ObjectSetInteger(0, Name("panel"), OBJPROP_YSIZE, PANEL_HEADER_HEIGHT);
+   else
+      LayoutPanelFooter();
+
+   SetText("panel.toggle", panel_collapsed ? "+" : "−");
+   ObjectSetString(0, Name("panel.toggle"), OBJPROP_TOOLTIP,
+                   panel_collapsed ? "Expand Trading Manager" : "Collapse Trading Manager");
 }
 
 void UpdateAllocationControls()
@@ -407,7 +463,8 @@ void RemovePreview()
    ObjectDelete(0, Name("line.entry"));
    ObjectDelete(0, Name("line.stop"));
    ObjectsDeleteAll(0, Name("tag."));
-   SetText("loss", "—");
+   SetText("loss", LOSS_IDLE);
+   ObjectSetInteger(0, Name("loss"), OBJPROP_COLOR, MUTED);
    ObjectSetString(0, Name("loss"), OBJPROP_TOOLTIP, "\n");
    for(int i = 0; i < MAX_TARGETS; ++i)
    {
@@ -493,6 +550,17 @@ bool CanAllocate(const double full, const double &allocation[], const int count)
    return true;
 }
 
+bool ValidateStopPrices(const double entry, const double stop, string &error)
+{
+   const bool buy = IsBuy(selected);
+   const double distance = buy ? entry - stop : stop - entry;
+   const double step = PriceStep();
+   if(entry > 0.0 && stop > 0.0 && distance >= step - step / 100.0)
+      return true;
+   error = buy ? "SL must be below the entry." : "SL must be above the entry.";
+   return false;
+}
+
 bool ValidateSetup(const MqlTick &tick, double &entry, double &stop, double &targets[],
                    double &allocation[], double &volume, string &error)
 {
@@ -504,11 +572,8 @@ bool ValidateSetup(const MqlTick &tick, double &entry, double &stop, double &tar
 
    entry = IsMarket(selected) ? SnapPrice(market) : LinePrice("line.entry");
    stop = LinePrice("line.stop");
-   if(entry <= 0.0 || stop <= 0.0 || (entry - stop) * sign < PriceStep() - epsilon)
-   {
-      error = buy ? "SL must be below the entry." : "SL must be above the entry.";
+   if(!ValidateStopPrices(entry, stop, error))
       return false;
-   }
 
    if(!IsMarket(selected))
    {
@@ -571,6 +636,33 @@ string FormatEstimate(const ENUM_ORDER_TYPE direction, const double volume,
    return (amount > 0.0 ? "+" : "") + DoubleToString(amount, 2);
 }
 
+string UpdateStopEstimate(const bool has_quote, const bool ready, const double entry,
+                          const double stop, const double validated_volume)
+{
+   double volume = validated_volume;
+   string reason = "Waiting for a current market quote.";
+   // An invalid TP or allocation must not hide an otherwise calculable stop loss.
+   const bool can_estimate = ready || (has_quote && ValidateStopPrices(entry, stop, reason) &&
+                                      CalculateVolume(entry, stop, volume, reason));
+   string amount = LOSS_UNAVAILABLE;
+   if(can_estimate)
+   {
+      const ENUM_ORDER_TYPE direction = IsBuy(selected) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      const string estimate = FormatEstimate(direction, volume, entry, stop);
+      if(estimate != "—")
+         amount = estimate + " " + currency;
+      else
+         reason = "Unable to calculate loss at the SL.";
+   }
+   const bool available = amount != LOSS_UNAVAILABLE;
+   const string caption = available ? "SL  " + amount : "SL";
+   SetText("loss", amount);
+   ObjectSetInteger(0, Name("loss"), OBJPROP_COLOR, available ? STOP_COLOR : MUTED);
+   ObjectSetString(0, Name("loss"), OBJPROP_TOOLTIP, available ? caption : reason);
+   ObjectSetString(0, Name("line.stop"), OBJPROP_TOOLTIP, available ? caption : reason);
+   return caption;
+}
+
 void RefreshPreview()
 {
    double values[4], total;
@@ -592,16 +684,13 @@ void RefreshPreview()
    const double stop = LinePrice("line.stop");
    const double sign = IsBuy(selected) ? 1.0 : -1.0;
    const double risk = (entry - stop) * sign;
-   double checked_entry, checked_stop, targets[4], allocation[4], volume;
+   double checked_entry, checked_stop, targets[4], allocation[4], volume = 0.0;
    string error = "Waiting for a current market quote.";
    const bool ready = has_quote &&
                       ValidateSetup(tick, checked_entry, checked_stop, targets, allocation, volume, error);
    const ENUM_ORDER_TYPE direction = IsBuy(selected) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   const string loss = ready ? FormatEstimate(direction, volume, checked_entry, checked_stop) : "—";
-   const string stop_caption = "SL  " + loss + (loss == "—" ? "" : " " + currency);
-   SetText("loss", loss == "—" ? loss : loss + " " + currency);
-   ObjectSetString(0, Name("loss"), OBJPROP_TOOLTIP, stop_caption);
-   ObjectSetString(0, Name("line.stop"), OBJPROP_TOOLTIP, stop_caption);
+   const string stop_caption = UpdateStopEstimate(has_quote, ready, ready ? checked_entry : entry,
+                                                 ready ? checked_stop : stop, volume);
    if(has_quote)
    {
       UpdateLineTag("line.entry", "Entry", ENTRY_COLOR, tick.time);
@@ -1074,6 +1163,15 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       return;
 
    ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+   if(key == "panel.toggle")
+   {
+      TogglePanel();
+      RefreshPreview();
+      return;
+   }
+   if(panel_collapsed)
+      return;
+
    if(key == "mode")
    {
       cash_mode = !cash_mode;
