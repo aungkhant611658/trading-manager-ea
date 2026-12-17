@@ -1,4 +1,4 @@
-#property version "1.30"
+#property version "1.40"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -10,7 +10,7 @@ const string UI = "CTM.";
 const int PLAN_VERSION = 1;
 const int MAX_TARGETS = 4;
 const int PANEL_HEADER_HEIGHT = 64;
-const string RELEASE_VERSION = "v1.3.0";
+const string RELEASE_VERSION = "v1.4.0";
 const int TARGET_ROWS_TOP = 514;
 const int TARGET_ROW_HEIGHT = 56;
 const int RISK_SUMMARY_HEIGHT = 90;
@@ -56,6 +56,7 @@ struct TradeSizing
    double volume;
    double excess;
    bool over_budget;
+   bool invalid_ratio;
    string error;
 };
 
@@ -66,6 +67,7 @@ bool panel_collapsed = false;
 int state_file = INVALID_HANDLE;
 bool cash_mode = false;
 bool breakeven = false;
+bool fixed_ratio = false;
 bool preview = false;
 int target_count = 1;
 int selected = -1;
@@ -283,13 +285,17 @@ void BuildPanel()
    AddControl("targets", OBJ_BUTTON, right, 183, column, 34, "1 target", MUTED);
 
    AddControl("order.label", OBJ_LABEL, left, 238, 0, 0, "Order type", PALE);
+   AddControl("lot", OBJ_LABEL, right + column, 238, 0, 0, "Lot Size  —", MUTED);
+   ObjectSetInteger(0, Name("lot"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
    for(int i = 0; i < 6; ++i)
       AddControl("order." + (string)i, OBJ_BUTTON, IsBuy(i) ? left : right,
                  270 + (i / 2) * 48, column, 36, order_names[i], PALE,
                  IsBuy(i) ? BUY_COLOR : SELL_COLOR);
 
    AddControl("rule.targets", OBJ_RECTANGLE_LABEL, left, 422, area, 1, "", DIVIDER, DIVIDER);
-   AddControl("allocation.label", OBJ_LABEL, left, 441, 0, 0, "Take profit", PALE);
+   AddControl("fix.ratio", OBJ_BUTTON, left, 435, column, 34, "Fix TP/SL ratio Off", PALE);
+   ObjectSetString(0, Name("fix.ratio"), OBJPROP_TOOLTIP,
+                   "Lock each TP to its R multiple of the entry-to-SL distance.");
    AddControl("total", OBJ_LABEL, right + column, 441, 0, 0, "100.00% allocated", TARGET_COLOR);
    ObjectSetInteger(0, Name("total"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
 
@@ -311,6 +317,10 @@ void BuildPanel()
       AddControl("label." + target, OBJ_LABEL, target_x, center_y, 0, 0, target, PALE);
       ObjectSetInteger(0, Name("label." + target), OBJPROP_ANCHOR, ANCHOR_LEFT);
       AddControl("share." + target, OBJ_EDIT, share_x, center_y - 17, 104, 34, i == 0 ? "100" : "0", PALE);
+      AddControl("multiple." + target, OBJ_EDIT, ratio_x - 16, center_y - 17, 86, 34,
+                 DoubleToString(5 + i, 2), TARGET_COLOR);
+      ObjectSetString(0, Name("multiple." + target), OBJPROP_TOOLTIP,
+                      target + " reward multiple (5 = 1:5). Use increasing values.");
       AddControl("ratio." + target, OBJ_LABEL, ratio_x, center_y, 0, 0, "—", MUTED);
       ObjectSetInteger(0, Name("ratio." + target), OBJPROP_ANCHOR, ANCHOR_LEFT);
       AddControl("profit." + target, OBJ_LABEL, amount_x, center_y, 0, 0, "—", TARGET_COLOR);
@@ -372,6 +382,9 @@ void TogglePanel()
 
 void UpdateAllocationControls()
 {
+   SetText("fix.ratio", fixed_ratio ? "Fix TP/SL ratio On" : "Fix TP/SL ratio Off");
+   ObjectSetInteger(0, Name("fix.ratio"), OBJPROP_COLOR, fixed_ratio ? TARGET_COLOR : PALE);
+   SetText("ratio.heading", fixed_ratio ? "TP/SL" : "R:R");
    SetText("be", breakeven ? "Breakeven On" : "Breakeven Off");
    ObjectSetInteger(0, Name("be"), OBJPROP_COLOR, breakeven ? TARGET_COLOR : PALE);
    SetText("targets", (string)target_count + (target_count == 1 ? " target" : " targets"));
@@ -386,7 +399,8 @@ void UpdateAllocationControls()
       const bool enabled = breakeven && active && target_count > 1;
       SetVisible("label." + target, active);
       SetVisible(key, active);
-      SetVisible("ratio." + target, active);
+      SetVisible("ratio." + target, active && !fixed_ratio);
+      SetVisible("multiple." + target, active && fixed_ratio);
       SetVisible("profit." + target, active);
       ObjectSetInteger(0, Name(key), OBJPROP_READONLY, !enabled);
       ObjectSetInteger(0, Name(key), OBJPROP_COLOR, enabled ? PALE : MUTED);
@@ -502,6 +516,8 @@ void RemovePreview()
    ObjectDelete(0, Name("line.entry"));
    ObjectDelete(0, Name("line.stop"));
    ObjectsDeleteAll(0, Name("tag."));
+   SetText("lot", "Lot Size  —");
+   ObjectSetInteger(0, Name("lot"), OBJPROP_COLOR, MUTED);
    SetText("loss", "—");
    SetText("budget", "—");
    SetText("profit.heading", "Est. profit");
@@ -539,7 +555,12 @@ void SyncTargetLines()
       else
       {
          if(ObjectFind(0, Name(key)) < 0)
-            CreateLine(key, SnapPrice(last + sign * risk), TARGET_COLOR, true, TargetKey(i));
+            CreateLine(key, SnapPrice(last + sign * risk), TARGET_COLOR, !fixed_ratio, TargetKey(i));
+         else
+         {
+            ObjectSetInteger(0, Name(key), OBJPROP_SELECTABLE, !fixed_ratio);
+            ObjectSetInteger(0, Name(key), OBJPROP_SELECTED, !fixed_ratio);
+         }
          last = LinePrice(key);
       }
    }
@@ -623,6 +644,51 @@ bool ValidateStopPrices(const double entry, const double stop, string &error)
    return false;
 }
 
+// Recalculate from the current entry on each preview and again before submission.
+bool FixedTargets(const double entry, const double stop, double &targets[], string &error)
+{
+   const double sign = IsBuy(selected) ? 1.0 : -1.0;
+   double previous = entry;
+   for(int i = 0; i < target_count; ++i)
+   {
+      double multiple;
+      if(!ReadNumber("multiple." + TargetKey(i), multiple) || multiple <= 0.0)
+      {
+         error = "Enter a positive TP/SL ratio for " + TargetKey(i) + ".";
+         return false;
+      }
+      const double price = entry + (entry - stop) * multiple;
+      if(!MathIsValidNumber(price) || price <= 0.0 || !MathIsValidNumber(price / PriceStep()))
+      {
+         error = "Invalid fixed price for " + TargetKey(i) + ".";
+         return false;
+      }
+      targets[i] = SnapPrice(price);
+      if(targets[i] <= 0.0 || (targets[i] - previous) * sign < PriceStep() * 0.99)
+      {
+         error = "Increase the ratio for " + TargetKey(i) + " to keep TP prices distinct and in order.";
+         return false;
+      }
+      previous = targets[i];
+   }
+
+   // Move the lines only once the entire set is valid.
+   for(int i = 0; i < target_count; ++i)
+   {
+      const string key = TargetLine(i);
+      if(ObjectFind(0, Name(key)) < 0)
+         CreateLine(key, targets[i], TARGET_COLOR, false, TargetKey(i));
+      else if(LinePrice(key) != targets[i])
+         ObjectSetDouble(0, Name(key), OBJPROP_PRICE, targets[i]);
+      if(LinePrice(key) != targets[i])
+      {
+         error = "Cannot update " + TargetKey(i) + ".";
+         return false;
+      }
+   }
+   return true;
+}
+
 bool ValidateSetup(const MqlTick &tick, double &entry, double &stop, double &targets[],
                    double &allocation[], TradeSizing &sizing, string &error)
 {
@@ -640,6 +706,9 @@ bool ValidateSetup(const MqlTick &tick, double &entry, double &stop, double &tar
       return false;
    }
    CalculateSizing(entry, stop, sizing);
+   sizing.invalid_ratio = fixed_ratio && !FixedTargets(entry, stop, targets, error);
+   if(sizing.invalid_ratio)
+      return false;
 
    if(!IsMarket(selected))
    {
@@ -662,7 +731,8 @@ bool ValidateSetup(const MqlTick &tick, double &entry, double &stop, double &tar
    double previous = entry;
    for(int i = 0; i < target_count; ++i)
    {
-      targets[i] = LinePrice(TargetLine(i));
+      if(!fixed_ratio)
+         targets[i] = LinePrice(TargetLine(i));
       if(targets[i] <= 0.0 || (targets[i] - previous) * sign < PriceStep() - epsilon)
       {
          error = "Set TP prices in order away from entry.";
@@ -710,6 +780,14 @@ string FormatEstimate(const ENUM_ORDER_TYPE direction, const double volume,
    return (amount > 0.0 ? "+" : "") + DoubleToString(amount, 2);
 }
 
+string FormatLots(const double volume)
+{
+   int digits = 2;
+   while(digits < 8 && MathAbs(NormalizeDouble(volume, digits) - volume) > 1e-9)
+      ++digits;
+   return DoubleToString(volume, digits);
+}
+
 string UpdateStopEstimate(const bool available, const TradeSizing &sizing,
                           const double entry, const double stop, const string error)
 {
@@ -721,6 +799,8 @@ string UpdateStopEstimate(const bool available, const TradeSizing &sizing,
    const string caption = has_loss ? "SL  " + amount : "SL";
    const string detail = has_loss ? "Estimated loss before any TP fills, commission or swap."
                                   : (available ? "Unable to calculate loss at the SL." : error);
+   SetText("lot", "Lot Size  " + (available ? FormatLots(sizing.volume) : "—"));
+   ObjectSetInteger(0, Name("lot"), OBJPROP_COLOR, !available ? MUTED : (over_budget ? WARNING_COLOR : PALE));
    SetText("loss", amount);
    SetText("budget", available ? Money(sizing.budget) : "—");
    ObjectSetInteger(0, Name("risk.summary"), OBJPROP_COLOR, over_budget ? WARNING_COLOR : DIVIDER);
@@ -769,7 +849,7 @@ void RefreshPreview()
    else
       ObjectsDeleteAll(0, Name("tag."));
 
-   const bool estimate_targets = can_estimate && valid;
+   const bool estimate_targets = can_estimate && valid && !sizing.invalid_ratio;
    const bool full_lot = estimate_targets && !CanAllocate(sizing.volume, values, target_count);
    SetText("profit.heading", full_lot ? "Full-lot profit" : "Est. profit");
    ObjectSetInteger(0, Name("profit.heading"), OBJPROP_COLOR, full_lot ? WARNING_COLOR : MUTED);
@@ -785,7 +865,7 @@ void RefreshPreview()
       const string target = TargetKey(i);
       const double price = LinePrice(TargetLine(i));
       const double reward = (price - entry) * sign;
-      const string ratio = risk > 0.0 && reward > 0.0 ? "1:" + DoubleToString(reward / risk, 2) : "—";
+      const string ratio = !sizing.invalid_ratio && risk > 0.0 && reward > 0.0 ? "1:" + DoubleToString(reward / risk, 2) : "—";
       string profit = "—";
       if(estimate_targets)
       {
@@ -809,7 +889,7 @@ void RefreshPreview()
    }
 
    const bool over_budget = can_estimate && sizing.over_budget;
-   const string message = over_budget ? RiskLimitMessage(sizing) : error;
+   const string message = over_budget && !sizing.invalid_ratio ? RiskLimitMessage(sizing) : error;
    UpdatePlaceButton(ready, ready ? "Submit " + order_names[selected] + "." : message);
    if(ready)
       Status("Ready to place " + order_names[selected] + ".");
@@ -1261,7 +1341,14 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(panel_collapsed)
       return;
 
-   if(key == "mode")
+   if(key == "fix.ratio")
+   {
+      fixed_ratio = !fixed_ratio;
+      UpdateAllocationControls();
+      SyncTargetLines();
+      RefreshPreview();
+   }
+   else if(key == "mode")
    {
       cash_mode = !cash_mode;
       SetText("mode", cash_mode ? (currency == "USD" ? "$" : currency) : "%");
