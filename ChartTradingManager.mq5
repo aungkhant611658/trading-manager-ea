@@ -1,4 +1,4 @@
-#property version "1.40"
+#property version "1.50"
 #property strict
 
 #include <Trade/Trade.mqh>
@@ -6,12 +6,20 @@
 input ulong MagicNumber = 26121301;
 input ulong DeviationPoints = 10;
 
+input group "Appearance"
+input bool AutoFitBoard = true; // Auto fit board
+input int BoardScale = 100;     // Board scale (%) / Auto maximum (50-150)
+
+const int PANEL_TOP = 26;
+const int MIN_SCALE = 50;
+const int MAX_SCALE = 150;
 const string UI = "CTM.";
 const int PLAN_VERSION = 1;
 const int MAX_TARGETS = 4;
-const int PANEL_HEADER_HEIGHT = 64;
-const string RELEASE_VERSION = "v1.4.0";
-const int TARGET_ROWS_TOP = 514;
+const int PANEL_HEADER_HEIGHT = 96;
+const int BODY_TOP = PANEL_TOP + PANEL_HEADER_HEIGHT;
+const string RELEASE_VERSION = "v1.5.0";
+const int TARGET_ROWS_TOP = BODY_TOP + 416;
 const int TARGET_ROW_HEIGHT = 56;
 const int RISK_SUMMARY_HEIGHT = 90;
 const int ORDER_ACTION_HEIGHT = 42;
@@ -48,6 +56,8 @@ struct PanelControl
 {
    string key;
    bool visible;
+   bool header;
+   int x, y, width, height, font;
 };
 
 struct TradeSizing
@@ -64,6 +74,10 @@ CTrade trade;
 TradePlan plan;
 PanelControl panel_controls[];
 bool panel_collapsed = false;
+bool auto_fit;
+int manual_scale;
+int board_scale = 100;
+string scale_key;
 int state_file = INVALID_HANDLE;
 bool cash_mode = false;
 bool breakeven = false;
@@ -159,7 +173,7 @@ void SetVisible(const string key, const bool visible)
       if(panel_controls[i].key == key)
       {
          panel_controls[i].visible = visible;
-         SetObjectVisibility(key, visible && !panel_collapsed);
+         SetObjectVisibility(key, visible && (!panel_collapsed || panel_controls[i].header));
          return;
       }
    }
@@ -246,12 +260,20 @@ void AddControl(const string key, const ENUM_OBJECT type,
    if(type == OBJ_EDIT)
       ObjectSetInteger(0, object, OBJPROP_ALIGN, ALIGN_CENTER);
 
-   if(key != "panel" && key != "title" && key != "version" && key != "panel.toggle" &&
-      StringFind(key, "tag.") != 0)
+   if(StringFind(key, "tag.") != 0)
    {
       const int index = ArraySize(panel_controls);
       ArrayResize(panel_controls, index + 1, 48);
       panel_controls[index].key = key;
+      panel_controls[index].header = key == "panel" || key == "title" || key == "version" ||
+                                     StringFind(key, "panel.") == 0;
+      panel_controls[index].x = x;
+      panel_controls[index].y = y;
+      panel_controls[index].width = width;
+      panel_controls[index].height = height;
+      panel_controls[index].font = type == OBJ_RECTANGLE_LABEL ? 0 :
+                                   key == "title" ? 12 : key == "panel.toggle" ? 13 :
+                                   key == "loss" ? 11 : 9;
       panel_controls[index].visible = type != OBJ_LABEL || caption != "";
    }
 }
@@ -262,51 +284,58 @@ void BuildPanel()
    const int right = 302;
    const int column = 240;
    const int area = right + column - left;
-   const int panel_top = 26;
-   const int header_center = panel_top + PANEL_HEADER_HEIGHT / 2;
+   const int panel_top = PANEL_TOP;
+   const int zoom_y = BODY_TOP - 36;
    panel_collapsed = false;
    ArrayFree(panel_controls);
    AddControl("panel", OBJ_RECTANGLE_LABEL, 16, panel_top, 552, PANEL_HEADER_HEIGHT, "", DIVIDER, PANEL);
-   AddControl("title", OBJ_LABEL, left, header_center, 0, 0, "Chart Trading Manager", PALE);
+   AddControl("title", OBJ_LABEL, left, panel_top + 16, 0, 0, "Chart Trading Manager", PALE);
    ObjectSetInteger(0, Name("title"), OBJPROP_ANCHOR, ANCHOR_LEFT);
-   AddControl("version", OBJ_LABEL, right + column - 58, header_center, 0, 0, RELEASE_VERSION, MUTED);
+   AddControl("version", OBJ_LABEL, right + column - 58, panel_top + 16, 0, 0, RELEASE_VERSION, MUTED);
    ObjectSetInteger(0, Name("version"), OBJPROP_ANCHOR, ANCHOR_RIGHT);
-   AddControl("panel.toggle", OBJ_BUTTON, right + column - 42, panel_top + 12,
+   AddControl("panel.toggle", OBJ_BUTTON, right + column - 42, panel_top + (PANEL_HEADER_HEIGHT - 40) / 2,
               42, 40, "−", PALE);
-   ObjectSetInteger(0, Name("panel.toggle"), OBJPROP_FONTSIZE, 13);
+   AddControl("panel.less", OBJ_BUTTON, left, zoom_y, 50, 28, "−", PALE);
+   AddControl("panel.scale", OBJ_LABEL, left + 104, zoom_y + 14, 0, 0, "100%", PALE);
+   ObjectSetInteger(0, Name("panel.scale"), OBJPROP_ANCHOR, ANCHOR_CENTER);
+   AddControl("panel.more", OBJ_BUTTON, left + 158, zoom_y, 50, 28, "+", PALE);
+   AddControl("panel.auto", OBJ_BUTTON, right, zoom_y, 120, 28, "Auto", PALE);
+   ObjectSetString(0, Name("panel.auto"), OBJPROP_TOOLTIP, "Toggle automatic fit to chart");
+   ObjectSetString(0, Name("panel.less"), OBJPROP_TOOLTIP, "Decrease board size by 5%");
+   ObjectSetString(0, Name("panel.more"), OBJPROP_TOOLTIP, "Increase board size by 5%");
    ObjectSetInteger(0, Name("panel.toggle"), OBJPROP_BORDER_COLOR, DIVIDER);
    ObjectSetString(0, Name("panel.toggle"), OBJPROP_TOOLTIP, "Collapse Trading Manager");
-   AddControl("rule.risk", OBJ_RECTANGLE_LABEL, left, 91, area, 1, "", DIVIDER, DIVIDER);
-   AddControl("mode.label", OBJ_LABEL, left, 105, 0, 0, "Risk mode", MUTED);
-   AddControl("risk.label", OBJ_LABEL, right, 105, 0, 0, "Risk limit", MUTED);
-   AddControl("mode", OBJ_BUTTON, left, 136, column, 34, "%", PALE);
-   AddControl("risk", OBJ_EDIT, right, 136, column, 34, "1.00", PALE);
-   AddControl("be", OBJ_BUTTON, left, 183, column, 34, "Breakeven Off", PALE);
-   AddControl("targets", OBJ_BUTTON, right, 183, column, 34, "1 target", MUTED);
+   AddControl("rule.risk", OBJ_RECTANGLE_LABEL, left, BODY_TOP + 1, area, 1, "", DIVIDER, DIVIDER);
+   AddControl("mode.label", OBJ_LABEL, left, BODY_TOP + 11, 0, 0, "Risk mode", MUTED);
+   AddControl("risk.label", OBJ_LABEL, right, BODY_TOP + 11, 0, 0, "Risk limit", MUTED);
+   AddControl("mode", OBJ_BUTTON, left, BODY_TOP + 38, column, 34, "%", PALE);
+   AddControl("risk", OBJ_EDIT, right, BODY_TOP + 38, column, 34, "1.00", PALE);
+   AddControl("be", OBJ_BUTTON, left, BODY_TOP + 85, column, 34, "Breakeven Off", PALE);
+   AddControl("targets", OBJ_BUTTON, right, BODY_TOP + 85, column, 34, "1 target", MUTED);
 
-   AddControl("order.label", OBJ_LABEL, left, 238, 0, 0, "Order type", PALE);
-   AddControl("lot", OBJ_LABEL, right + column, 238, 0, 0, "Lot Size  —", MUTED);
+   AddControl("order.label", OBJ_LABEL, left, BODY_TOP + 140, 0, 0, "Order type", PALE);
+   AddControl("lot", OBJ_LABEL, right + column, BODY_TOP + 140, 0, 0, "Lot Size  —", MUTED);
    ObjectSetInteger(0, Name("lot"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
    for(int i = 0; i < 6; ++i)
       AddControl("order." + (string)i, OBJ_BUTTON, IsBuy(i) ? left : right,
-                 270 + (i / 2) * 48, column, 36, order_names[i], PALE,
+                 BODY_TOP + 172 + (i / 2) * 48, column, 36, order_names[i], PALE,
                  IsBuy(i) ? BUY_COLOR : SELL_COLOR);
 
-   AddControl("rule.targets", OBJ_RECTANGLE_LABEL, left, 422, area, 1, "", DIVIDER, DIVIDER);
-   AddControl("fix.ratio", OBJ_BUTTON, left, 435, column, 34, "Fix TP/SL ratio Off", PALE);
+   AddControl("rule.targets", OBJ_RECTANGLE_LABEL, left, BODY_TOP + 324, area, 1, "", DIVIDER, DIVIDER);
+   AddControl("fix.ratio", OBJ_BUTTON, left, BODY_TOP + 337, column, 34, "Fix TP/SL ratio Off", PALE);
    ObjectSetString(0, Name("fix.ratio"), OBJPROP_TOOLTIP,
                    "Lock each TP to its R multiple of the entry-to-SL distance.");
-   AddControl("total", OBJ_LABEL, right + column, 441, 0, 0, "100.00% allocated", TARGET_COLOR);
+   AddControl("total", OBJ_LABEL, right + column, BODY_TOP + 343, 0, 0, "100.00% allocated", TARGET_COLOR);
    ObjectSetInteger(0, Name("total"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
 
    const int target_x = left + 12;
    const int share_x = left + 112;
    const int ratio_x = left + 248;
    const int amount_x = right + column - 16;
-   AddControl("target.heading", OBJ_LABEL, target_x, 480, 0, 0, "Target", MUTED);
-   AddControl("share.heading", OBJ_LABEL, share_x, 480, 0, 0, "Close %", MUTED);
-   AddControl("ratio.heading", OBJ_LABEL, ratio_x, 480, 0, 0, "R:R", MUTED);
-   AddControl("profit.heading", OBJ_LABEL, amount_x, 480, 0, 0, "Est. profit", MUTED);
+   AddControl("target.heading", OBJ_LABEL, target_x, BODY_TOP + 382, 0, 0, "Target", MUTED);
+   AddControl("share.heading", OBJ_LABEL, share_x, BODY_TOP + 382, 0, 0, "Close %", MUTED);
+   AddControl("ratio.heading", OBJ_LABEL, ratio_x, BODY_TOP + 382, 0, 0, "R:R", MUTED);
+   AddControl("profit.heading", OBJ_LABEL, amount_x, BODY_TOP + 382, 0, 0, "Est. profit", MUTED);
    ObjectSetInteger(0, Name("profit.heading"), OBJPROP_ANCHOR, ANCHOR_RIGHT_UPPER);
    ObjectSetString(0, Name("profit.heading"), OBJPROP_TOOLTIP, PROFIT_TOOLTIP);
    for(int i = 0; i < MAX_TARGETS; ++i)
@@ -335,46 +364,133 @@ void BuildPanel()
    ObjectSetInteger(0, Name("budget.label"), OBJPROP_ANCHOR, ANCHOR_LEFT);
    ObjectSetInteger(0, Name("loss"), OBJPROP_ANCHOR, ANCHOR_RIGHT);
    ObjectSetInteger(0, Name("budget"), OBJPROP_ANCHOR, ANCHOR_RIGHT);
-   ObjectSetInteger(0, Name("loss"), OBJPROP_FONTSIZE, 11);
    AddControl("cancel", OBJ_BUTTON, left, 0, column, ORDER_ACTION_HEIGHT, "Cancel setup", MUTED);
    AddControl("place", OBJ_BUTTON, right, 0, column, ORDER_ACTION_HEIGHT, "Place order", PALE, ACTION_COLOR);
    for(int row = 0; row < 3; ++row)
       AddControl("status." + (string)row, OBJ_LABEL, left, 0, 0, 0, "", PALE);
 }
 
-void LayoutPanelFooter()
+int ClampScale(const int value)
+{
+   return MathMax(MIN_SCALE, MathMin(MAX_SCALE, value));
+}
+
+// Store only the UI preference. Changed Inputs supersede a previous live adjustment.
+int ScaleDefaults()
+{
+   return (AutoFitBoard ? 1000 : 0) + ClampScale(BoardScale);
+}
+
+void LoadBoardSettings(const uint hash)
+{
+   manual_scale = ClampScale(BoardScale);
+   auto_fit = AutoFitBoard;
+   scale_key = "CTM.scale." + (string)hash + "." + (string)MagicNumber;
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
+   double saved;
+   if(GlobalVariableGet(scale_key, saved))
+   {
+      const int data = (int)saved;
+      if(data / 1000 == ScaleDefaults())
+      {
+         auto_fit = data % 1000 == 0;
+         if(!auto_fit)
+            manual_scale = ClampScale(data % 1000);
+      }
+      else
+         GlobalVariableDel(scale_key);
+   }
+}
+
+int Pixels(const int value)
+{
+   return (int)MathRound(value * board_scale / 100.0);
+}
+
+int FittedScale(const int bottom)
+{
+   if(!auto_fit)
+      return manual_scale;
+   const int width = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
+   const int height = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   if(width <= 0 || height <= 0)
+      return board_scale;
+   const int fit = MathMin((width - 8) * 100 / (16 + 552), (height - 8) * 100 / bottom);
+   return ClampScale(MathMin(BoardScale, fit));
+}
+
+// Recalculate from original coordinates so repeated zooms never accumulate rounding errors.
+void LayoutPanel(const bool chart_change = false)
 {
    const int loss_y = TARGET_ROWS_TOP + target_count * TARGET_ROW_HEIGHT + 12;
-   const int loss_row = loss_y + 26;
-   const int budget_row = loss_y + 62;
-   ObjectSetInteger(0, Name("risk.summary"), OBJPROP_YDISTANCE, loss_y);
-   ObjectSetInteger(0, Name("loss.label"), OBJPROP_YDISTANCE, loss_row);
-   ObjectSetInteger(0, Name("loss"), OBJPROP_YDISTANCE, loss_row);
-   ObjectSetInteger(0, Name("budget.label"), OBJPROP_YDISTANCE, budget_row);
-   ObjectSetInteger(0, Name("budget"), OBJPROP_YDISTANCE, budget_row);
-
    const int buttons_y = loss_y + RISK_SUMMARY_HEIGHT + 18;
-   ObjectSetInteger(0, Name("cancel"), OBJPROP_YDISTANCE, buttons_y);
-   ObjectSetInteger(0, Name("place"), OBJPROP_YDISTANCE, buttons_y);
    const int status_y = buttons_y + ORDER_ACTION_HEIGHT + 16;
-   for(int row = 0; row < 3; ++row)
-      ObjectSetInteger(0, Name("status." + (string)row), OBJPROP_YDISTANCE, status_y + row * 24);
+   const int bottom = status_y + 82;
+   const int scale = FittedScale(bottom);
+   if(chart_change && board_scale == scale)
+      return;
+   board_scale = scale;
+   for(int i = 0; i < ArraySize(panel_controls); ++i)
+   {
+      const PanelControl c = panel_controls[i];
+      const string object = Name(c.key);
+      int y = c.y;
+      int height = c.height;
+      if(c.key == "panel")
+         height = panel_collapsed ? PANEL_HEADER_HEIGHT : bottom - PANEL_TOP;
+      else if(c.key == "risk.summary")
+         y = loss_y;
+      else if(c.key == "loss.label" || c.key == "loss")
+         y = loss_y + 26;
+      else if(c.key == "budget.label" || c.key == "budget")
+         y = loss_y + 62;
+      else if(c.key == "cancel" || c.key == "place")
+         y = buttons_y;
+      else if(StringFind(c.key, "status.") == 0)
+         y = status_y + (int)StringToInteger(StringSubstr(c.key, 7)) * 24;
 
-   const int panel_top = (int)ObjectGetInteger(0, Name("panel"), OBJPROP_YDISTANCE);
-   ObjectSetInteger(0, Name("panel"), OBJPROP_YSIZE, status_y + 82 - panel_top);
+      ObjectSetInteger(0, object, OBJPROP_XDISTANCE, Pixels(c.x));
+      ObjectSetInteger(0, object, OBJPROP_YDISTANCE, Pixels(y));
+      if(c.width > 0)
+      {
+         ObjectSetInteger(0, object, OBJPROP_XSIZE, Pixels(c.width));
+         ObjectSetInteger(0, object, OBJPROP_YSIZE, MathMax(1, Pixels(height)));
+      }
+      if(c.font > 0)
+         ObjectSetInteger(0, object, OBJPROP_FONTSIZE, MathMax(5, Pixels(c.font)));
+   }
+   SetText("panel.scale", (string)board_scale + "%");
+   SetText("panel.auto", auto_fit ? "Auto On" : "Auto Off");
+   ObjectSetInteger(0, Name("panel.auto"), OBJPROP_COLOR, auto_fit ? TARGET_COLOR : MUTED);
+   ChartRedraw();
+}
+
+void AdjustBoard(const string key)
+{
+   if(key == "panel.auto")
+   {
+      manual_scale = board_scale;
+      auto_fit = !auto_fit;
+   }
+   else
+   {
+      auto_fit = false;
+      manual_scale = ClampScale(board_scale + (key == "panel.more" ? 5 : -5));
+   }
+   if(!MQLInfoInteger(MQL_TESTER))
+      GlobalVariableSet(scale_key, ScaleDefaults() * 1000 + (auto_fit ? 0 : manual_scale));
+   LayoutPanel();
 }
 
 void TogglePanel()
 {
    panel_collapsed = !panel_collapsed;
    for(int i = 0; i < ArraySize(panel_controls); ++i)
-      SetObjectVisibility(panel_controls[i].key, panel_controls[i].visible && !panel_collapsed);
+      if(!panel_controls[i].header)
+         SetObjectVisibility(panel_controls[i].key, panel_controls[i].visible && !panel_collapsed);
 
-   if(panel_collapsed)
-      ObjectSetInteger(0, Name("panel"), OBJPROP_YSIZE, PANEL_HEADER_HEIGHT);
-   else
-      LayoutPanelFooter();
-
+   LayoutPanel();
    SetText("panel.toggle", panel_collapsed ? "+" : "−");
    ObjectSetString(0, Name("panel.toggle"), OBJPROP_TOOLTIP,
                    panel_collapsed ? "Expand Trading Manager" : "Collapse Trading Manager");
@@ -405,7 +521,7 @@ void UpdateAllocationControls()
       ObjectSetInteger(0, Name(key), OBJPROP_READONLY, !enabled);
       ObjectSetInteger(0, Name(key), OBJPROP_COLOR, enabled ? PALE : MUTED);
    }
-   LayoutPanelFooter();
+   LayoutPanel();
 }
 
 void UpdateOrderButtons()
@@ -1271,6 +1387,7 @@ int OnInit()
    trade.SetDeviationInPoints(DeviationPoints);
    trade.SetMarginMode();
    currency = AccountInfoString(ACCOUNT_CURRENCY);
+   LoadBoardSettings(hash);
    BuildPanel();
    UpdateAllocationControls();
    RefreshPreview();
@@ -1308,9 +1425,12 @@ void OnTimer()
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
-   if(id == CHARTEVENT_CHART_CHANGE && preview)
+   if(id == CHARTEVENT_CHART_CHANGE)
    {
-      RefreshPreview();
+      if(auto_fit)
+         LayoutPanel(true);
+      if(preview)
+         RefreshPreview();
       return;
    }
    if(StringFind(sparam, UI) != 0)
@@ -1332,6 +1452,11 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       return;
 
    ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+   if(key == "panel.more" || key == "panel.less" || key == "panel.auto")
+   {
+      AdjustBoard(key);
+      return;
+   }
    if(key == "panel.toggle")
    {
       TogglePanel();
